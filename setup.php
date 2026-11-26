@@ -24,33 +24,34 @@ $dbState = [
 ];
 
 try {
-    $dsn = "mysql:host=" . DB_HOST . ";charset=" . DB_CHARSET;
-    $pdoTest = new PDO($dsn, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $dsnWithDb = "mysql:host=" . DB_HOST . ";port=" . DB_PORT . ";dbname=" . DB_NAME . ";charset=" . DB_CHARSET;
+    $pdoDb = new PDO($dsnWithDb, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     $dbState['connected'] = true;
 
-    // Check if database exists
-    $stmt = $pdoTest->query("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = '" . DB_NAME . "'");
-    if ($stmt->fetch()) {
-        $pdoDb = new PDO("mysql:host=" . DB_HOST . ";dbname=" . DB_NAME . ";charset=" . DB_CHARSET, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-        
-        // Check tables
-        $tables = $pdoDb->query("SHOW TABLES LIKE 'complaints'")->fetchAll();
-        if (!empty($tables)) {
-            $dbState['tables_exist'] = true;
-            $dbState['departments_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM departments")->fetchColumn();
-            $dbState['categories_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM complaint_categories")->fetchColumn();
-            $dbState['users_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM users")->fetchColumn();
-            $dbState['complaints_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM complaints")->fetchColumn();
+    // Check tables
+    $tables = $pdoDb->query("SHOW TABLES LIKE 'complaints'")->fetchAll();
+    if (!empty($tables)) {
+        $dbState['tables_exist'] = true;
+        $dbState['departments_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM departments")->fetchColumn();
+        $dbState['categories_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM complaint_categories")->fetchColumn();
+        $dbState['users_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM users")->fetchColumn();
+        $dbState['complaints_count'] = (int)$pdoDb->query("SELECT COUNT(*) FROM complaints")->fetchColumn();
 
-            // Check if demo complaints exist
-            $demoCheck = $pdoDb->query("SELECT COUNT(*) FROM complaints WHERE reference_number IN ('CT-2026-10001', 'CT-2026-10002')")->fetchColumn();
-            if ($demoCheck > 0) {
-                $dbState['has_sample_data'] = true;
-            }
+        // Check if demo complaints exist
+        $demoCheck = $pdoDb->query("SELECT COUNT(*) FROM complaints WHERE reference_number IN ('CT-2026-10001', 'CT-2026-10002')")->fetchColumn();
+        if ($demoCheck > 0) {
+            $dbState['has_sample_data'] = true;
         }
     }
 } catch (Exception $e) {
-    // Database connection or table inspection failed
+    // If connection to specific database failed, try connecting to host without db to see if server is up
+    try {
+        $dsnHostOnly = "mysql:host=" . DB_HOST . ";port=" . DB_PORT . ";charset=" . DB_CHARSET;
+        $pdoHost = new PDO($dsnHostOnly, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $dbState['connected'] = true;
+    } catch (Exception $e2) {
+        $dbState['connected'] = false;
+    }
 }
 
 // Handle Actions
@@ -58,15 +59,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     $action = $_POST['action'];
 
     try {
-        $dsn = "mysql:host=" . DB_HOST . ";charset=" . DB_CHARSET;
-        $pdo = new PDO($dsn, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-
-        if ($action === 'install_clean' || $action === 'install_demo') {
-            // 1. Create Database
+        // In managed cloud databases (like Wasmer), the database already exists and user may lack global CREATE DATABASE rights.
+        // Connect directly with dbname, or fallback to host-level connection.
+        try {
+            $dsnWithDb = "mysql:host=" . DB_HOST . ";port=" . DB_PORT . ";dbname=" . DB_NAME . ";charset=" . DB_CHARSET;
+            $pdo = new PDO($dsnWithDb, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        } catch (Exception $connEx) {
+            $dsn = "mysql:host=" . DB_HOST . ";port=" . DB_PORT . ";charset=" . DB_CHARSET;
+            $pdo = new PDO($dsn, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
             $pdo->exec("CREATE DATABASE IF NOT EXISTS `" . DB_NAME . "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;");
             $pdo->exec("USE `" . DB_NAME . "`;");
-            $details[] = "✅ Database <strong>" . DB_NAME . "</strong> initialized.";
+        }
+        $details[] = "✅ Connected to database <strong>" . DB_NAME . "</strong>.";
 
+        if ($action === 'install_clean' || $action === 'install_demo') {
             // 2. Execute schema.sql
             $schemaFile = __DIR__ . '/database/schema.sql';
             if (file_exists($schemaFile)) {

@@ -9,13 +9,20 @@ if (file_exists(__DIR__ . '/database.local.php')) {
     require_once __DIR__ . '/database.local.php';
 }
 
-// Database credentials - support environment variables for cloud hosting (Render, Railway, etc.)
-// with automatic safe fallbacks for local XAMPP / WAMP / LAMP setups
-if (!defined('DB_HOST')) define('DB_HOST', getenv('DB_HOST') ?: 'localhost');
-if (!defined('DB_PORT')) define('DB_PORT', getenv('DB_PORT') ?: '3306');
-if (!defined('DB_NAME')) define('DB_NAME', getenv('DB_NAME') ?: 'civictrack_db');
-if (!defined('DB_USER')) define('DB_USER', getenv('DB_USER') ?: 'root');
-if (!defined('DB_PASS')) define('DB_PASS', getenv('DB_PASS') !== false ? getenv('DB_PASS') : '');
+// Database credentials - support standard environment variables as well as Wasmer / cloud naming conventions
+// Wasmer sets: DB_HOST, DB_PORT, DB_NAME, DB_USERNAME, DB_PASSWORD
+// Render/Railway/Custom sets: DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASS, DATABASE_URL
+$envHost = getenv('DB_HOST') ?: (getenv('MYSQL_HOST') ?: 'localhost');
+$envPort = getenv('DB_PORT') ?: (getenv('MYSQL_PORT') ?: '3306');
+$envName = getenv('DB_NAME') ?: (getenv('MYSQL_DATABASE') ?: 'civictrack_db');
+$envUser = getenv('DB_USERNAME') ?: (getenv('DB_USER') ?: (getenv('MYSQL_USER') ?: 'root'));
+$envPass = getenv('DB_PASSWORD') !== false ? getenv('DB_PASSWORD') : (getenv('DB_PASS') !== false ? getenv('DB_PASS') : (getenv('MYSQL_PASSWORD') !== false ? getenv('MYSQL_PASSWORD') : ''));
+
+if (!defined('DB_HOST')) define('DB_HOST', $envHost);
+if (!defined('DB_PORT')) define('DB_PORT', $envPort);
+if (!defined('DB_NAME')) define('DB_NAME', $envName);
+if (!defined('DB_USER')) define('DB_USER', $envUser);
+if (!defined('DB_PASS')) define('DB_PASS', $envPass);
 if (!defined('DB_CHARSET')) define('DB_CHARSET', 'utf8mb4');
 
 /**
@@ -179,39 +186,46 @@ function getDbConnection(): PDO {
             PDO::ATTR_ERRMODE            => PDO::ERRMODE_EXCEPTION,
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
             PDO::ATTR_EMULATE_PREPARES   => false,
-            PDO::MYSQL_ATTR_INIT_COMMAND => "SET NAMES " . DB_CHARSET
+            PDO::ATTR_TIMEOUT            => 5
         ];
+
+        // Ensure charset encoding on connection
+        if (defined('Pdo\Mysql::ATTR_INIT_COMMAND')) {
+            $options[\Pdo\Mysql::ATTR_INIT_COMMAND] = "SET NAMES " . DB_CHARSET;
+        } elseif (defined('PDO::MYSQL_ATTR_INIT_COMMAND')) {
+            $options[PDO::MYSQL_ATTR_INIT_COMMAND] = "SET NAMES " . DB_CHARSET;
+        }
 
         try {
             $pdo = new PDO($dsn, DB_USER, DB_PASS, $options);
             ensureWorkerRoleSchema($pdo);
         } catch (PDOException $e) {
-            // Log error internally in production; for local dev, provide helpful setup advice
-            $errorMsg = "Database connection error: " . $e->getMessage();
-            error_log($errorMsg);
+            // Log full exception error internally for server debugging; NEVER expose DB_PASS or credentials to the browser
+            error_log("Database connection error: " . $e->getMessage());
 
             // If the database does not exist, hint the user to run setup.php
             if (strpos($e->getMessage(), 'Unknown database') !== false) {
+                http_response_code(500);
                 die("
                 <div style='font-family:sans-serif; max-width:600px; margin:50px auto; padding:25px; border:1px solid #fed7aa; border-radius:12px; background:#fffbeb;'>
                     <h2 style='color:#c2410c; margin-top:0;'>⚠️ Database Not Found</h2>
-                    <p>The database <strong>" . htmlspecialchars(DB_NAME) . "</strong> has not been created yet.</p>
-                    <p>Please run the automatic installer to initialize the database in 1 click:</p>
+                    <p>The database <strong>" . htmlspecialchars(DB_NAME, ENT_QUOTES, 'UTF-8') . "</strong> was not found on host <code>" . htmlspecialchars(DB_HOST, ENT_QUOTES, 'UTF-8') . "</code>.</p>
+                    <p>Please run the automatic installer or import your schema:</p>
                     <a href='setup.php' style='display:inline-block; background:#0284c7; color:#fff; text-decoration:none; padding:10px 18px; border-radius:6px; font-weight:600;'>🚀 Run CivicTrack Setup Installer</a>
                 </div>
                 ");
             }
 
+            http_response_code(500);
             die("
             <div style='font-family:sans-serif; max-width:600px; margin:50px auto; padding:25px; border:1px solid #fca5a5; border-radius:12px; background:#fef2f2;'>
-                <h2 style='color:#dc2626; margin-top:0;'>❌ MySQL Connection Failed</h2>
-                <p>Could not connect to MySQL server at <code>" . htmlspecialchars(DB_HOST) . "</code>.</p>
+                <h2 style='color:#dc2626; margin-top:0;'>❌ Database Connection Failed</h2>
+                <p>Could not connect to the database server at <code>" . htmlspecialchars(DB_HOST . ':' . DB_PORT, ENT_QUOTES, 'UTF-8') . "</code> as user <code>" . htmlspecialchars(DB_USER, ENT_QUOTES, 'UTF-8') . "</code>.</p>
                 <p><strong>Troubleshooting:</strong></p>
                 <ul>
-                    <li>Make sure <strong>Apache</strong> and <strong>MySQL</strong> are started in your XAMPP Control Panel.</li>
-                    <li>Check credentials in <code>config/database.php</code> (Default: user <code>root</code> with empty password).</li>
+                    <li>If deploying on Wasmer / Cloud: Verify environment variables (<code>DB_HOST</code>, <code>DB_PORT</code>, <code>DB_NAME</code>, <code>DB_USERNAME</code> / <code>DB_USER</code>, <code>DB_PASSWORD</code>).</li>
+                    <li>If running locally: Ensure MySQL is running and credentials match in <code>config/database.php</code> or <code>config/database.local.php</code>.</li>
                 </ul>
-                <p style='color:#6b7280; font-size:13px;'>Error detail: " . htmlspecialchars($e->getMessage()) . "</p>
             </div>
             ");
         }
