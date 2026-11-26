@@ -46,13 +46,20 @@ function getBaseUrl(): string {
         return 'http://localhost/civictrack/';
     }
 
-    $protocol = (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] === 'on') ? 'https://' : 'http://';
+    // Detect HTTPS (including reverse proxies like Render, Cloudflare, AWS, etc.)
+    $isHttps = (
+        (isset($_SERVER['HTTPS']) && ($_SERVER['HTTPS'] === 'on' || $_SERVER['HTTPS'] == 1)) ||
+        (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower($_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https') ||
+        (isset($_SERVER['HTTP_X_FORWARDED_SSL']) && strtolower($_SERVER['HTTP_X_FORWARDED_SSL']) === 'on') ||
+        (isset($_SERVER['SERVER_PORT']) && $_SERVER['SERVER_PORT'] == 443)
+    );
+    $protocol = $isHttps ? 'https://' : 'http://';
     $host = $_SERVER['HTTP_HOST'];
     
     // Determine the base folder from script path
     $scriptDir = str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME']));
     
-    // If script is in a subdirectory (citizen, officer, admin, api), navigate to root
+    // If script is in a subdirectory (citizen, officer, worker, admin, api), navigate to root
     $subfolders = ['/citizen', '/officer', '/worker', '/admin', '/api'];
     foreach ($subfolders as $sub) {
         if (substr($scriptDir, -strlen($sub)) === $sub) {
